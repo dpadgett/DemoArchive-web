@@ -3135,8 +3135,56 @@ async function runExportJob(msg) {
     const overbright = Math.max(0, Math.min(3, Math.round(Number(settings.overbright) || 0)));
     const hudMode = String(settings.hud || 'full');
 
+    const rawHero = settings.hero && typeof settings.hero === 'object' ? settings.hero : null;
+    const heroEnabled = Boolean(
+      rawHero && rawHero.enabled && Number.isFinite(Number(rawHero.focusMs)) && Number(rawHero.focusMs) >= 0
+    );
+    const heroFocusMs = heroEnabled ? Math.round(Number(rawHero.focusMs)) : -1;
+    const heroPreMs = heroEnabled ? Math.max(50, Math.round(Number(rawHero.preMs) || 900)) : 900;
+    const heroPostMs = heroEnabled ? Math.max(50, Math.round(Number(rawHero.postMs) || 1100)) : 1100;
+    const heroMinScale = heroEnabled
+      ? Math.max(0.005, Math.min(1.0, Number(rawHero.minScale) || 0.2))
+      : 0.2;
+    const heroOrbitDeg = heroEnabled && Number.isFinite(Number(rawHero.orbitDeg))
+      ? Number(rawHero.orbitDeg)
+      : 360.0;
+    const heroVictimClientNum =
+      heroEnabled &&
+      rawHero.style === 'frag' &&
+      rawHero.victimClientNum != null &&
+      Number.isFinite(Number(rawHero.victimClientNum)) &&
+      Number(rawHero.victimClientNum) >= 0 &&
+      Number(rawHero.victimClientNum) < 64
+        ? Math.round(Number(rawHero.victimClientNum))
+        : -1;
+    const heroStyleCode = heroEnabled && heroVictimClientNum >= 0 ? 1 : 0;
+
     const clipDemoMs = Math.max(500, endMs - startMs);
-    const clipOutputSec = clipDemoMs / 1000.0 / speed;
+    let clipOutputSec = clipDemoMs / 1000.0 / speed;
+    if (heroEnabled) {
+      const demoDurMs = Math.max(
+        Number(rawHero && rawHero.durationMs) || 0,
+        callWasm('JK_DemoGetDurationMs', 'number', [], []) || 0
+      );
+      const winStart = Math.max(0, heroFocusMs - heroPreMs);
+      const rawWinEnd = heroFocusMs + heroPostMs;
+      const winEnd = demoDurMs > 0 ? Math.min(demoDurMs, rawWinEnd) : rawWinEnd;
+      const W = winEnd - winStart;
+      if (W >= 200) {
+        const ovStart = Math.max(startMs, winStart);
+        const ovEnd = Math.min(endMs, winEnd);
+        if (ovEnd > ovStart) {
+          const sRoot = Math.sqrt(heroMinScale);
+          const phi = (ms) => {
+            const u = Math.max(0, Math.min(1, (ms - winStart) / W));
+            return Math.atan2(sRoot * Math.sin(Math.PI * u), Math.cos(Math.PI * u)) / Math.PI;
+          };
+          const nonOvMs = clipDemoMs - (ovEnd - ovStart);
+          const ovRealMs = (W / sRoot) * (phi(ovEnd) - phi(ovStart));
+          clipOutputSec = (nonOvMs + ovRealMs) / 1000.0 / speed;
+        }
+      }
+    }
     const totalExpectedFrames = Math.max(1, Math.ceil(clipOutputSec * fps));
     self.__jkExportTotalExpectedFrames = totalExpectedFrames;
 
@@ -3225,6 +3273,38 @@ async function runExportJob(msg) {
       execCommand(line);
     }
     callWasm('JK_DemoSetMusicEnabled', 'number', ['number'], [musicEnabled ? 1 : 0]);
+    const rawMusicOffsetMode = String(settings.musicOffsetMode || 'start');
+    const musicOffsetCode =
+      musicEnabled && rawMusicOffsetMode === 'random'
+        ? 1
+        : musicEnabled && rawMusicOffsetMode === 'time'
+        ? 2
+        : 0;
+    const musicOffsetValue =
+      musicOffsetCode !== 0 && Number.isFinite(Number(settings.musicOffsetValue))
+        ? Math.max(0, Number(settings.musicOffsetValue))
+        : 0;
+    callWasm(
+      'JK_DemoSetMusicStartOffset',
+      'number',
+      ['number', 'number'],
+      [musicOffsetCode, musicOffsetValue]
+    );
+    callWasm(
+      'JK_DemoSetHeroConfig',
+      'number',
+      ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'],
+      [
+        heroEnabled ? 1 : 0,
+        heroFocusMs,
+        heroPreMs,
+        heroPostMs,
+        heroMinScale,
+        heroOrbitDeg,
+        heroStyleCode,
+        heroVictimClientNum,
+      ]
+    );
 
     emitLoading('Seeking to clip start...', 99);
     const started = callWasm(
@@ -3414,12 +3494,14 @@ async function runExportJob(msg) {
       });
     }
 
+    const musicStartSample = callWasm('JK_DemoGetMusicStartSample', 'number', [], []) || 0;
     self.postMessage({
       type: 'JOB_COMPLETE',
       jobId,
       filename: finalName,
       bytesWritten: outputFile.size,
       encodedFrames: finalFrames,
+      musicStartSample,
       fallbackBlob: outputFile,
       usedDiskSpool,
     });

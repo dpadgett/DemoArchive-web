@@ -71,6 +71,40 @@
     } catch (_) {}
   }
 
+  function normalizeHeroModePref(val) {
+    if (val === true) return 'on';
+    if (val === false) return 'off';
+    const s = String(val == null ? '' : val).trim().toLowerCase();
+    if (s === 'on' || s === '1' || s === 'true' || s === 'always') return 'on';
+    if (s === 'off' || s === '0' || s === 'false' || s === 'never') return 'off';
+    return 'auto';
+  }
+
+  function readPersistedHeroModePref() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_PLAYER_PREFS);
+      if (!raw) return 'auto';
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.heroMode === 'string') {
+        return normalizeHeroModePref(parsed.heroMode);
+      }
+    } catch (_) {}
+    return 'auto';
+  }
+
+  function writePersistedHeroModePref(mode) {
+    try {
+      let existing = {};
+      const raw = localStorage.getItem(STORAGE_KEY_PLAYER_PREFS);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') existing = parsed;
+      }
+      existing.heroMode = normalizeHeroModePref(mode);
+      localStorage.setItem(STORAGE_KEY_PLAYER_PREFS, JSON.stringify(existing));
+    } catch (_) {}
+  }
+
   function readPersistedMusicPref() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY_PLAYER_PREFS);
@@ -171,6 +205,8 @@
     '<svg class="jk-icon-svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.7"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3"/></svg>';
   const ICON_CLIP =
     '<svg class="jk-icon-svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="3" width="9.4" height="10" rx="1.6"/><path d="M11.2 6.4L14.5 4.5v7l-3.3-1.9"/></svg>';
+  const ICON_HERO =
+    '<svg class="jk-icon-svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7"/><path d="M13.2 3.2v2.4h-2.4"/><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/></svg>';
   const ICON_MUSIC_ON =
     '<svg class="jk-icon-svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 12.2V3.8l7-1.6v8.4"/><circle cx="4.2" cy="12.2" r="1.8"/><circle cx="11.2" cy="10.6" r="1.8"/></svg>';
   const ICON_MUSIC_OFF =
@@ -189,6 +225,11 @@
     hasSavedLayout: false,
     preset: 'default',
     thirdPerson: readPersistedThirdPersonPref(),
+    heroMode: readPersistedHeroModePref(),
+    heroAvailable: false,
+    heroPassActive: false,
+    heroActiveNow: false,
+    heroStyle: 'player',
     musicEnabled: readPersistedMusicPref(),
     gamma: initialLightingPrefs.gamma,
     overbright: initialLightingPrefs.overbright,
@@ -901,8 +942,27 @@
       }
       #jk-pip-lighting-btn,
       #jk-pip-export-btn,
+      #jk-pip-hero,
       #jk-pip-music {
         gap: calc(4px * var(--jk-ui-scale, 1));
+      }
+      #jk-pip-hero[hidden] {
+        display: none !important;
+      }
+      #jk-pip-hero.jk-pip-hero-armed {
+        background: rgba(245, 183, 65, 0.16);
+        border-color: #f5b741;
+        color: #fde68a;
+      }
+      #jk-pip-hero.jk-pip-hero-standby {
+        border-color: rgba(245, 183, 65, 0.45);
+        color: #c9d1d9;
+      }
+      #jk-pip-hero.jk-pip-hero-spinning {
+        background: #b7791f;
+        border-color: #f5b741;
+        color: #ffffff;
+        box-shadow: 0 0 8px rgba(245, 183, 65, 0.45);
       }
       .jk-pip-music-icon {
         display: inline-flex;
@@ -1978,6 +2038,7 @@
             </select>
             <button type="button" id="jk-pip-loop" class="jk-pip-ctrl-btn active" title="Loop Demo" aria-pressed="true">Loop: On</button>
             <button type="button" id="jk-pip-camera" class="jk-pip-ctrl-btn${pipState.thirdPerson ? '' : ' active'}" title="Switch camera view (1st / 3rd person)" aria-label="${pipState.thirdPerson ? 'View: 3rd — Switch to first-person camera' : 'View: 1st — Switch to third-person camera'}">${pipState.thirdPerson ? 'View: 3rd' : 'View: 1st'}</button>
+            <button type="button" id="jk-pip-hero" class="jk-pip-ctrl-btn" hidden title="Hero Mode (slow-mo 360° orbit)" aria-label="Hero: Auto — alternates bullet-time orbit each loop" aria-pressed="mixed">${ICON_HERO}<span class="jk-pip-hero-label">Hero: Auto</span></button>
             <button type="button" id="jk-pip-start-over" class="jk-pip-ctrl-btn" title="Restart from 0:00" aria-label="0:00 — Restart from beginning">0:00</button>
             <button type="button" id="jk-pip-lighting-btn" class="jk-pip-ctrl-btn" title="Brightness &amp; Lighting (Gamma / Overbright)" aria-label="Lighting settings" aria-expanded="false" aria-controls="jk-pip-lighting-panel">${ICON_BRIGHTNESS}<span class="jk-pip-light-label">Light</span></button>
             <button type="button" id="jk-pip-export-btn" class="jk-pip-ctrl-btn" title="Export video clip (.mp4)" aria-label="Export video clip" aria-pressed="false">${ICON_CLIP}<span class="jk-pip-clip-label">Clip</span></button>
@@ -2042,6 +2103,7 @@
     const startOverBtn = card.querySelector('#jk-pip-start-over');
     const loopBtn = card.querySelector('#jk-pip-loop');
     const cameraBtn = card.querySelector('#jk-pip-camera');
+    const heroBtn = card.querySelector('#jk-pip-hero');
     const seekInput = card.querySelector('#jk-pip-seek');
     const speedSelect = card.querySelector('#jk-pip-speed');
     const musicBtn = card.querySelector('#jk-pip-music');
@@ -2358,6 +2420,14 @@
       cameraBtn.addEventListener('click', (e) => {
         if (e && e.isTrusted) primeSharedAudioOnUserGesture();
         toggleThirdPerson();
+      });
+    }
+
+    // Hero mode cycle (Auto / On / Off) for Nice Shot / Bookmark clips
+    if (heroBtn) {
+      heroBtn.addEventListener('click', (e) => {
+        if (e && e.isTrusted) primeSharedAudioOnUserGesture();
+        cycleHeroMode();
       });
     }
 
@@ -2703,6 +2773,26 @@
       syncCameraButtonUI(pipState.thirdPerson);
       updateControlState();
     });
+    window.addEventListener('jkdemo:heromode', (e) => {
+      if (e && e.detail) {
+        if (typeof e.detail.mode === 'string') {
+          pipState.heroMode = normalizeHeroModePref(e.detail.mode);
+        }
+        if (typeof e.detail.available === 'boolean') {
+          pipState.heroAvailable = e.detail.available;
+        }
+        if (typeof e.detail.passActive === 'boolean') {
+          pipState.heroPassActive = e.detail.passActive;
+        }
+        if (typeof e.detail.activeNow === 'boolean') {
+          pipState.heroActiveNow = e.detail.activeNow;
+        }
+        if (typeof e.detail.style === 'string') {
+          pipState.heroStyle = e.detail.style === 'frag' ? 'frag' : 'player';
+        }
+      }
+      syncHeroButtonUI();
+    });
     window.addEventListener('jkdemo:lighting', (e) => {
       if (e && e.detail) {
         if (typeof e.detail.gamma === 'number' && Number.isFinite(e.detail.gamma)) {
@@ -2784,6 +2874,42 @@
         : 'View: 1st — Switch to third-person camera'
     );
     cameraBtn.classList.toggle('active', !is3p);
+  }
+
+  function syncHeroButtonUI() {
+    const heroBtn = document.getElementById('jk-pip-hero');
+    if (!heroBtn) return;
+    const available = Boolean(pipState.heroAvailable);
+    heroBtn.hidden = !available;
+    if (!available) return;
+    const mode = normalizeHeroModePref(pipState.heroMode);
+    const passActive = Boolean(pipState.heroPassActive);
+    const activeNow = Boolean(pipState.heroActiveNow);
+    const modeLabel = mode === 'on' ? 'Hero: On' : mode === 'off' ? 'Hero: Off' : 'Hero: Auto';
+    const labelEl = heroBtn.querySelector('.jk-pip-hero-label');
+    if (labelEl) {
+      labelEl.textContent = modeLabel;
+    } else {
+      heroBtn.textContent = modeLabel;
+    }
+    heroBtn.setAttribute(
+      'aria-pressed',
+      mode === 'on' ? 'true' : mode === 'off' ? 'false' : 'mixed'
+    );
+    const effectLabel = pipState.heroStyle === 'frag' ? 'frag swoop' : '360° orbit';
+    const desc =
+      mode === 'on'
+        ? `${modeLabel} — Slow-mo ${effectLabel} every loop`
+        : mode === 'off'
+        ? `${modeLabel} — Click to enable bullet-time ${effectLabel}`
+        : passActive
+        ? `${modeLabel} — Hero ${effectLabel} active this loop, normal next loop`
+        : `${modeLabel} — Normal pass, Hero ${effectLabel} next loop`;
+    heroBtn.setAttribute('aria-label', desc);
+    heroBtn.title = desc;
+    heroBtn.classList.toggle('jk-pip-hero-spinning', activeNow);
+    heroBtn.classList.toggle('jk-pip-hero-armed', !activeNow && passActive);
+    heroBtn.classList.toggle('jk-pip-hero-standby', !activeNow && !passActive && mode === 'auto');
   }
 
   function syncMusicButtonUI(isEnabled) {
@@ -2995,6 +3121,28 @@
     pipState.thirdPerson = Boolean(thirdPersonEnabled);
     syncCameraButtonUI(pipState.thirdPerson);
 
+    const heroState =
+      typeof player.getHeroState === 'function'
+        ? player.getHeroState()
+        : {
+            mode: typeof status.heroMode === 'string' ? status.heroMode : pipState.heroMode,
+            available: Boolean(status.heroAvailable),
+            passActive: Boolean(status.heroPassActive),
+            activeNow:
+              mod && typeof mod._JK_DemoGetHeroActive === 'function'
+                ? mod._JK_DemoGetHeroActive() === 1
+                : Boolean(status.heroActiveNow),
+            style: typeof status.heroStyle === 'string' ? status.heroStyle : pipState.heroStyle,
+          };
+    if (heroState) {
+      pipState.heroMode = normalizeHeroModePref(heroState.mode);
+      pipState.heroAvailable = Boolean(heroState.available);
+      pipState.heroPassActive = Boolean(heroState.passActive);
+      pipState.heroActiveNow = Boolean(heroState.activeNow);
+      pipState.heroStyle = heroState.style === 'frag' ? 'frag' : 'player';
+    }
+    syncHeroButtonUI();
+
     const curGamma =
       typeof player.getGamma === 'function'
         ? player.getGamma()
@@ -3140,7 +3288,7 @@
       return Promise.resolve(window.JKVideoExport);
     }
     if (videoExportScriptPromise) return videoExportScriptPromise;
-    const PLAYER_ASSET_VERSION = '20261120b';
+    const PLAYER_ASSET_VERSION = '20261130h';
     videoExportScriptPromise = new Promise((resolve, reject) => {
       const existing = document.querySelector('script[src*="/jkplayer/jk-video-export.js"]');
       if (existing) {
@@ -3185,8 +3333,8 @@
     }
 
     // Separate engine vs wrapper versions so UI/JS updates do not invalidate cached openjk.wasm
-    const ENGINE_ASSET_VERSION = '20261113a';
-    const PLAYER_ASSET_VERSION = '20261120b';
+    const ENGINE_ASSET_VERSION = '20261130h';
+    const PLAYER_ASSET_VERSION = '20261130h';
     ensureVideoExportScriptLoaded().catch(() => {});
     window.JKDemoConfig = Object.assign(
       {
@@ -3195,6 +3343,7 @@
         autoPlay: false,
         muted: true,
         hostSuspended: !pipState.open,
+        heroMode: pipState.heroMode,
         gamma: pipState.gamma,
         overbright: pipState.overbright,
         preserveDocumentTitle: true,
@@ -3657,6 +3806,11 @@
     const wasAlreadyOpen = Boolean(pipState.open && !card.hidden);
     pipState.open = true;
     pipState.loadFailed = false;
+    pipState.heroAvailable = false;
+    pipState.heroPassActive = false;
+    pipState.heroActiveNow = false;
+    pipState.heroStyle = 'player';
+    syncHeroButtonUI();
     pipState.currentDemoUrl = demoUrl;
     pipState.currentDemoTitle = resolvedTitle || deriveDemoTitle(demoUrl);
 
@@ -3987,6 +4141,48 @@
     return setThirdPerson(!getThirdPerson());
   }
 
+  function setHeroMode(mode) {
+    const next = normalizeHeroModePref(mode);
+    pipState.heroMode = next;
+    writePersistedHeroModePref(next);
+    const player = getPlayer();
+    if (player && typeof player.setHeroMode === 'function') {
+      player.setHeroMode(next);
+    } else if (pipState.playerScriptPromise) {
+      pipState.playerScriptPromise
+        .then((p) => {
+          if (p && typeof p.setHeroMode === 'function') {
+            p.setHeroMode(pipState.heroMode);
+          }
+        })
+        .catch(() => {});
+    }
+    updateControlState();
+    return next;
+  }
+
+  function getHeroMode() {
+    const player = getPlayer();
+    if (player && typeof player.getHeroMode === 'function') {
+      return normalizeHeroModePref(player.getHeroMode());
+    }
+    return normalizeHeroModePref(pipState.heroMode);
+  }
+
+  function cycleHeroMode() {
+    const player = getPlayer();
+    if (player && typeof player.cycleHeroMode === 'function') {
+      const next = player.cycleHeroMode();
+      pipState.heroMode = normalizeHeroModePref(next);
+      writePersistedHeroModePref(pipState.heroMode);
+      updateControlState();
+      return pipState.heroMode;
+    }
+    const order = ['auto', 'on', 'off'];
+    const idx = order.indexOf(getHeroMode());
+    return setHeroMode(order[(idx + 1) % order.length]);
+  }
+
   function setGamma(val) {
     const next = clampGammaPref(val);
     pipState.gamma = next;
@@ -4302,6 +4498,9 @@
     getThirdPerson,
     isThirdPerson: getThirdPerson,
     toggleThirdPerson,
+    setHeroMode,
+    getHeroMode,
+    cycleHeroMode,
     setGamma,
     getGamma,
     setOverbright,

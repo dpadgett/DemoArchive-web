@@ -16,10 +16,14 @@
   const MAX_GAMMA = 3.0;
   const MIN_OVERBRIGHT = 0;
   const MAX_OVERBRIGHT = 3;
+  const HERO_DEFAULT_PRE_MS = 900;
+  const HERO_DEFAULT_POST_MS = 1100;
+  const HERO_DEFAULT_MIN_SCALE = 0.2;
+  const HERO_DEFAULT_ORBIT_DEG = 360.0;
 
   const BOOT_START_MS = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  const DEFAULT_ENGINE_VERSION = '20261113a';
-  const DEFAULT_PLAYER_VERSION = '20261120b';
+  const DEFAULT_ENGINE_VERSION = '20261130h';
+  const DEFAULT_PLAYER_VERSION = '20261130h';
 
   function installDocumentTitleGuard() {
     if (typeof document === 'undefined' || document.__jkTitleGuardInstalled) return;
@@ -74,6 +78,20 @@
     paused: false,
     loop: true,
     thirdPerson: true,
+    heroMode: 'auto',
+    heroAvailable: false,
+    heroFocusMs: -1,
+    heroExplicitFocusMs: null,
+    heroExplicitVictim: null,
+    heroLoopPassActive: true,
+    heroStyle: 'player',
+    heroVictimClientNum: -1,
+    heroEventKind: 'generic',
+    heroWeapon: '',
+    heroPreMs: HERO_DEFAULT_PRE_MS,
+    heroPostMs: HERO_DEFAULT_POST_MS,
+    heroMinScale: HERO_DEFAULT_MIN_SCALE,
+    heroOrbitDeg: HERO_DEFAULT_ORBIT_DEG,
     gamma: 1.0,
     overbright: 0,
     speed: 1.0,
@@ -142,6 +160,15 @@
     return Math.min(MAX_OVERBRIGHT, Math.max(MIN_OVERBRIGHT, num));
   }
 
+  function normalizeHeroMode(val) {
+    if (val === true) return 'on';
+    if (val === false) return 'off';
+    const s = String(val == null ? '' : val).trim().toLowerCase();
+    if (s === 'on' || s === '1' || s === 'true' || s === 'always') return 'on';
+    if (s === 'off' || s === '0' || s === 'false' || s === 'never') return 'off';
+    return 'auto';
+  }
+
   function loadSavedPrefs() {
     try {
       const raw = localStorage.getItem(LS_PREFS_KEY);
@@ -168,6 +195,9 @@
         if (typeof prefs.thirdPerson === 'boolean') {
           state.thirdPerson = prefs.thirdPerson;
         }
+        if (typeof prefs.heroMode === 'string') {
+          state.heroMode = normalizeHeroMode(prefs.heroMode);
+        }
         if (typeof prefs.gamma === 'number' && Number.isFinite(prefs.gamma)) {
           state.gamma = clampGammaValue(prefs.gamma);
         }
@@ -190,6 +220,7 @@
           volume: state.volume,
           loop: state.loop,
           thirdPerson: state.thirdPerson,
+          heroMode: state.heroMode,
           gamma: state.gamma,
           overbright: state.overbright,
         })
@@ -210,6 +241,7 @@
           volume: state.volume,
           loop: state.loop,
           thirdPerson: state.thirdPerson,
+          heroMode: state.heroMode,
           gamma: state.gamma,
           overbright: state.overbright,
         };
@@ -301,6 +333,36 @@
       thirdPerson = cfg.thirdPerson;
       hasExplicitThirdPerson = true;
     }
+    let heroMode = state.heroMode;
+    let hasExplicitHeroMode = false;
+    if (params.has('hero')) {
+      heroMode = normalizeHeroMode(params.get('hero'));
+      hasExplicitHeroMode = true;
+    } else if (typeof cfg.heroMode === 'string' || typeof cfg.heroMode === 'boolean') {
+      heroMode = normalizeHeroMode(cfg.heroMode);
+      hasExplicitHeroMode = true;
+    } else if (typeof cfg.hero === 'string' || typeof cfg.hero === 'boolean') {
+      heroMode = normalizeHeroMode(cfg.hero);
+      hasExplicitHeroMode = true;
+    }
+    let heroExplicitFocusMs = null;
+    if (params.has('heroAt')) {
+      const ha = parseInt(params.get('heroAt') || '', 10);
+      if (Number.isFinite(ha) && ha >= 0) {
+        heroExplicitFocusMs = ha;
+      }
+    } else if (typeof cfg.heroAt === 'number' && Number.isFinite(cfg.heroAt) && cfg.heroAt >= 0) {
+      heroExplicitFocusMs = Math.round(cfg.heroAt);
+    }
+    let heroExplicitVictim = null;
+    if (params.has('heroVictim')) {
+      const hv = parseInt(params.get('heroVictim') || '', 10);
+      if (Number.isFinite(hv) && hv >= 0 && hv < 64) {
+        heroExplicitVictim = hv;
+      }
+    } else if (typeof cfg.heroVictim === 'number' && Number.isFinite(cfg.heroVictim) && cfg.heroVictim >= 0) {
+      heroExplicitVictim = Math.round(cfg.heroVictim);
+    }
     let gamma = state.gamma;
     let hasExplicitGamma = false;
     if (params.has('gamma')) {
@@ -343,6 +405,10 @@
       volume,
       thirdPerson,
       hasExplicitThirdPerson,
+      heroMode,
+      hasExplicitHeroMode,
+      heroExplicitFocusMs,
+      heroExplicitVictim,
       gamma,
       hasExplicitGamma,
       overbright,
@@ -381,6 +447,11 @@
   state.musicEnabled = Boolean(initialCfg.musicEnabled);
   state.volume = initialCfg.volume;
   state.thirdPerson = Boolean(initialCfg.thirdPerson);
+  state.heroMode = normalizeHeroMode(initialCfg.heroMode);
+  state.heroExplicitFocusMs =
+    typeof initialCfg.heroExplicitFocusMs === 'number' ? initialCfg.heroExplicitFocusMs : null;
+  state.heroExplicitVictim =
+    typeof initialCfg.heroExplicitVictim === 'number' ? initialCfg.heroExplicitVictim : null;
   state.gamma = clampGammaValue(initialCfg.gamma);
   state.overbright = clampOverbrightValue(initialCfg.overbright);
   state.forceSoftwareRenderer = Boolean(initialCfg.forceSoftwareRenderer);
@@ -3539,6 +3610,13 @@
       looped: Boolean(looping),
     };
 
+    if (looping && state.heroAvailable && state.heroMode === 'auto') {
+      state.heroLoopPassActive = !state.heroLoopPassActive;
+      syncHeroModeToEngine();
+      dispatchHeroModeEvent();
+      updateUIControls();
+    }
+
     const listeners = state.completionListeners.slice();
     for (const fn of listeners) {
       try {
@@ -3591,6 +3669,8 @@
     const cAudioSamples = callWasm('JK_DemoGetAudioSamplesMixed', 'number', [], []);
     const cPk3Bytes = callWasm('JK_DemoGetPk3BytesTransferred', 'number', [], []);
     const cPk3Reqs = callWasm('JK_DemoGetPk3RangeRequests', 'number', [], []);
+    const cHeroActive = callWasm('JK_DemoGetHeroActive', 'number', [], []);
+    const cHeroTimeScale = callWasm('JK_DemoGetHeroTimeScale', 'number', [], []);
 
     const mod = window.Module || {};
     const pk3BytesTransferred = Math.max(
@@ -3681,6 +3761,18 @@
       isPaused: Boolean(isPaused),
       loop: Boolean(loop),
       thirdPerson: Boolean(state.thirdPerson),
+      heroMode: state.heroMode,
+      heroAvailable: Boolean(state.heroAvailable),
+      heroFocusMs: state.heroAvailable ? state.heroFocusMs : -1,
+      heroStyle: state.heroStyle,
+      heroVictimClientNum: state.heroStyle === 'frag' ? state.heroVictimClientNum : -1,
+      heroEventKind: state.heroEventKind,
+      heroPassActive: Boolean(isHeroPassActive()),
+      heroActiveNow: Boolean(cHeroActive === 1),
+      heroTimeScale:
+        typeof cHeroTimeScale === 'number' && Number.isFinite(cHeroTimeScale) && cHeroTimeScale > 0
+          ? Math.round(cHeroTimeScale * 1000) / 1000
+          : 1.0,
       gamma: Number(state.gamma),
       overbright: Number(
         typeof callWasm('JK_DemoGetMapOverbright', 'number', [], []) === 'number' && state.engineStarted
@@ -4651,6 +4743,7 @@
   }
 
   function loadDemo(nameOrUrl) {
+    const isFirstDemoLoad = !state.demoLoadedOnce;
     state.demoLoadedOnce = true;
     const myLoadSeq = (state.currentLoadSeq = (state.currentLoadSeq || 0) + 1);
     if (state.activeLoadAbortCtrl) {
@@ -4720,9 +4813,32 @@
 
         let rawInput = nameOrUrl;
         let customLabel = '';
+        let inputHeroAt = null;
+        let inputHeroVictim = null;
         if (rawInput && typeof rawInput === 'object') {
           customLabel = String(rawInput.label || rawInput.title || '').trim();
+          if (rawInput.heroAt != null && Number.isFinite(Number(rawInput.heroAt)) && Number(rawInput.heroAt) >= 0) {
+            inputHeroAt = Math.round(Number(rawInput.heroAt));
+          }
+          if (
+            rawInput.heroVictim != null &&
+            Number.isFinite(Number(rawInput.heroVictim)) &&
+            Number(rawInput.heroVictim) >= 0 &&
+            Number(rawInput.heroVictim) < 64
+          ) {
+            inputHeroVictim = Math.round(Number(rawInput.heroVictim));
+          }
           rawInput = rawInput.url || rawInput.demo || rawInput.href || '';
+        }
+        if (inputHeroAt !== null) {
+          state.heroExplicitFocusMs = inputHeroAt;
+        } else if (!isFirstDemoLoad) {
+          state.heroExplicitFocusMs = null;
+        }
+        if (inputHeroVictim !== null) {
+          state.heroExplicitVictim = inputHeroVictim;
+        } else if (!isFirstDemoLoad) {
+          state.heroExplicitVictim = null;
         }
         const rawStr = typeof rawInput === 'string' ? rawInput.trim() : '';
         const canUseMmeStream = isQueryDemoUrl(rawStr);
@@ -5040,10 +5156,13 @@
         state.demoEnded = false;
         state.paused = false;
         state.autoPausedByVisibility = false;
+        state.heroLoopPassActive = true;
+        resolveHeroTargetForCurrentDemo(rawStr, state.timeline);
 
         callWasm('JK_DemoSetLoop', 'number', ['number'], [state.loop ? 1 : 0]);
         syncMusicToEngine();
         syncCameraModeToEngine();
+        syncHeroModeToEngine();
         syncLightingToEngine();
         applyCanvasGammaFilter();
         const prepStarted = callWasm('JK_DemoPrepareBegin', 'number', ['string'], [demoData.shortName]);
@@ -5084,8 +5203,10 @@
           return false;
         }
         syncCameraModeToEngine();
+        syncHeroModeToEngine();
         syncLightingToEngine();
         applyCanvasGammaFilter();
+        dispatchHeroModeEvent();
 
         try {
           window.dispatchEvent(
@@ -5257,6 +5378,410 @@
 
   function toggleThirdPerson() {
     return setThirdPerson(!state.thirdPerson);
+  }
+
+  function isTrimDemoUrl(urlStr) {
+    return typeof urlStr === 'string' && /trimdemo\.php/i.test(urlStr);
+  }
+
+  function parseTrimDemoFocusFromUrl(urlStr) {
+    if (!isTrimDemoUrl(urlStr)) return null;
+    try {
+      const u = new URL(urlStr, window.location.origin);
+      const timeMs = parseInt(u.searchParams.get('time') || '', 10);
+      const beforeMs = parseInt(u.searchParams.get('before') || '', 10);
+      if (!Number.isFinite(timeMs) || timeMs < 0) return null;
+      if (Number.isFinite(beforeMs) && beforeMs >= 0) {
+        return Math.max(0, timeMs - Math.max(0, timeMs - beforeMs));
+      }
+      return 0;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function findHighlightEventMsInTimeline(timeline, preferredFocusMs) {
+    if (!timeline || !Array.isArray(timeline.events) || timeline.events.length === 0) {
+      return null;
+    }
+    const highlights = timeline.events.filter(
+      (ev) => ev && (ev.type === 'nice_shot' || ev.type === 'bookmark') && Number.isFinite(Number(ev.t))
+    );
+    if (highlights.length === 0) return null;
+    if (typeof preferredFocusMs === 'number' && Number.isFinite(preferredFocusMs)) {
+      let best = highlights[0];
+      let bestDiff = Math.abs(Number(best.t) - preferredFocusMs);
+      for (let i = 1; i < highlights.length; i++) {
+        const diff = Math.abs(Number(highlights[i].t) - preferredFocusMs);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          best = highlights[i];
+        }
+      }
+      return Math.max(0, Math.round(Number(best.t)));
+    }
+    return Math.max(0, Math.round(Number(highlights[0].t)));
+  }
+
+  function isSnipeHeroEvent(weapon, modName) {
+    const m = String(modName || '').toUpperCase();
+    if (m === 'MOD_DISRUPTOR_SNIPER' || m === 'MOD_DISRUPTOR') return true;
+    const w = String(weapon || '').toLowerCase();
+    return w === 'sniper' || w === 'disruptor';
+  }
+
+  function computeHeroWindowForEvent(style, missileLifetimeMs, weapon, modName) {
+    if (style === 'frag') {
+      if (isSnipeHeroEvent(weapon, modName)) {
+        // Frozen-beam Matrix snipe: slow dramatically right as the trigger pulls
+        // so the 175ms disruptor beam hangs glowing across the entire 360-deg swoop.
+        return { preMs: 150, postMs: 240, minScale: 0.012 };
+      }
+      const mMs = Number(missileLifetimeMs) || 0;
+      if (mMs > 0) {
+        return {
+          preMs: Math.max(750, Math.min(1250, Math.round(mMs + 250))),
+          postMs: 1100,
+          minScale: HERO_DEFAULT_MIN_SCALE,
+        };
+      }
+      return { preMs: 850, postMs: 1150, minScale: HERO_DEFAULT_MIN_SCALE };
+    }
+    return { preMs: HERO_DEFAULT_PRE_MS, postMs: HERO_DEFAULT_POST_MS, minScale: HERO_DEFAULT_MIN_SCALE };
+  }
+
+  function resolveHeroMetadataFromTimeline(tl, focusMs, allowShiftFocus) {
+    const out = {
+      focusMs,
+      style: 'player',
+      victimClientNum: -1,
+      eventKind: 'generic',
+      weapon: '',
+      preMs: HERO_DEFAULT_PRE_MS,
+      postMs: HERO_DEFAULT_POST_MS,
+      minScale: HERO_DEFAULT_MIN_SCALE,
+    };
+
+    if (
+      typeof state.heroExplicitVictim === 'number' &&
+      Number.isFinite(state.heroExplicitVictim) &&
+      state.heroExplicitVictim >= 0 &&
+      state.heroExplicitVictim < 64
+    ) {
+      out.style = 'frag';
+      out.victimClientNum = Math.round(state.heroExplicitVictim);
+      out.eventKind = 'frag';
+      const w = computeHeroWindowForEvent('frag', 0, '', '');
+      out.preMs = w.preMs;
+      out.postMs = w.postMs;
+      out.minScale = w.minScale;
+      return out;
+    }
+
+    const he = tl && tl.heroEvent && typeof tl.heroEvent === 'object' ? tl.heroEvent : null;
+    if (he && Number.isFinite(Number(he.t))) {
+      const heT = Math.max(0, Math.round(Number(he.t)));
+      if (allowShiftFocus || focusMs == null || Math.abs(heT - focusMs) <= 1800) {
+        if (allowShiftFocus) {
+          out.focusMs = heT;
+        }
+        const kind = String(he.kind || 'generic');
+        out.eventKind = kind;
+        const vNum =
+          he.victimClientNum != null && Number.isFinite(Number(he.victimClientNum))
+            ? Math.round(Number(he.victimClientNum))
+            : -1;
+        if (kind === 'frag' && vNum >= 0 && vNum < 64) {
+          out.style = 'frag';
+          out.victimClientNum = vNum;
+          out.weapon = String(he.weapon || '');
+          const w = computeHeroWindowForEvent('frag', he.missileLifetimeMs, he.weapon, he.modName);
+          out.preMs = w.preMs;
+          out.postMs = w.postMs;
+          out.minScale = w.minScale;
+          return out;
+        }
+        const w = computeHeroWindowForEvent('player', 0, '', '');
+        out.preMs = w.preMs;
+        out.postMs = w.postMs;
+        out.minScale = w.minScale;
+        return out;
+      }
+    }
+
+    // Fallback: inspect POV events in tl.events near focusMs (for older cached payloads or non-trim clips)
+    if (tl && Array.isArray(tl.events) && tl.events.length > 0 && Number.isFinite(focusMs)) {
+      let bestFrag = null;
+      let bestFragDiff = Infinity;
+      let bestCtf = null;
+      let bestCtfDiff = Infinity;
+      for (let i = 0; i < tl.events.length; i++) {
+        const ev = tl.events[i];
+        if (!ev || !ev.pov || !Number.isFinite(Number(ev.t))) continue;
+        const t = Math.round(Number(ev.t));
+        const delta = t - focusMs;
+        if (
+          (ev.type === 'fc_kill' || ev.type === 'kill') &&
+          ev.targetId != null &&
+          Number.isFinite(Number(ev.targetId)) &&
+          Number(ev.targetId) >= 0 &&
+          Number(ev.targetId) < 64 &&
+          delta >= -1200 &&
+          delta <= 600
+        ) {
+          const ad = Math.abs(delta);
+          if (ad < bestFragDiff) {
+            bestFragDiff = ad;
+            bestFrag = ev;
+          }
+        } else if (
+          (ev.type === 'cap' || ev.type === 'flag_grab' || ev.type === 'flag_return') &&
+          delta >= -1000 &&
+          delta <= 1000
+        ) {
+          const ad = Math.abs(delta);
+          if (ad < bestCtfDiff) {
+            bestCtfDiff = ad;
+            bestCtf = ev;
+          }
+        }
+      }
+      if (bestFrag && (!bestCtf || bestFragDiff <= bestCtfDiff + 250)) {
+        if (allowShiftFocus) {
+          out.focusMs = Math.max(0, Math.round(Number(bestFrag.t)));
+        }
+        out.style = 'frag';
+        out.victimClientNum = Math.round(Number(bestFrag.targetId));
+        out.eventKind = 'frag';
+        out.weapon = String(bestFrag.weapon || '');
+        const w = computeHeroWindowForEvent('frag', 0, bestFrag.weapon, bestFrag.modName);
+        out.preMs = w.preMs;
+        out.postMs = w.postMs;
+        out.minScale = w.minScale;
+      } else if (bestCtf) {
+        if (allowShiftFocus) {
+          out.focusMs = Math.max(0, Math.round(Number(bestCtf.t)));
+        }
+        out.eventKind = String(bestCtf.type || 'generic');
+      }
+    }
+    return out;
+  }
+
+  function applyResolvedHeroTarget(resolved) {
+    state.heroAvailable = true;
+    state.heroFocusMs = Math.max(0, Math.round(resolved.focusMs));
+    state.heroStyle = resolved.style === 'frag' && resolved.victimClientNum >= 0 ? 'frag' : 'player';
+    state.heroVictimClientNum = state.heroStyle === 'frag' ? resolved.victimClientNum : -1;
+    state.heroEventKind = String(resolved.eventKind || 'generic');
+    state.heroWeapon = String(resolved.weapon || '');
+    state.heroPreMs = resolved.preMs;
+    state.heroPostMs = resolved.postMs;
+    state.heroMinScale = Number.isFinite(Number(resolved.minScale))
+      ? Number(resolved.minScale)
+      : HERO_DEFAULT_MIN_SCALE;
+    return state.heroFocusMs;
+  }
+
+  function resetHeroTargetState() {
+    state.heroAvailable = false;
+    state.heroFocusMs = -1;
+    state.heroStyle = 'player';
+    state.heroVictimClientNum = -1;
+    state.heroEventKind = 'generic';
+    state.heroWeapon = '';
+    state.heroPreMs = HERO_DEFAULT_PRE_MS;
+    state.heroPostMs = HERO_DEFAULT_POST_MS;
+    state.heroMinScale = HERO_DEFAULT_MIN_SCALE;
+    return -1;
+  }
+
+  function resolveHeroTargetForCurrentDemo(sourceUrl, timeline) {
+    const src =
+      typeof sourceUrl === 'string'
+        ? sourceUrl
+        : typeof state.lastDemoSource === 'string'
+        ? state.lastDemoSource
+        : state.lastDemoSource && typeof state.lastDemoSource === 'object'
+        ? String(state.lastDemoSource.url || state.lastDemoSource.demo || '')
+        : '';
+    const tl = timeline !== undefined ? timeline : state.timeline;
+
+    if (
+      typeof state.heroExplicitFocusMs === 'number' &&
+      Number.isFinite(state.heroExplicitFocusMs) &&
+      state.heroExplicitFocusMs >= 0
+    ) {
+      const resolved = resolveHeroMetadataFromTimeline(tl, Math.round(state.heroExplicitFocusMs), false);
+      return applyResolvedHeroTarget(resolved);
+    }
+
+    if (isTrimDemoUrl(src)) {
+      if (tl && tl.heroEvent && Number.isFinite(Number(tl.heroEvent.t))) {
+        const resolved = resolveHeroMetadataFromTimeline(tl, Math.round(Number(tl.heroEvent.t)), true);
+        return applyResolvedHeroTarget(resolved);
+      }
+      const urlFocus = parseTrimDemoFocusFromUrl(src);
+      const tlFocus = findHighlightEventMsInTimeline(tl, urlFocus);
+      const focusMs = tlFocus !== null ? tlFocus : urlFocus;
+      if (typeof focusMs === 'number' && Number.isFinite(focusMs) && focusMs >= 0) {
+        const resolved = resolveHeroMetadataFromTimeline(tl, Math.round(focusMs), true);
+        return applyResolvedHeroTarget(resolved);
+      }
+    }
+
+    // Standalone short highlight clip (e.g. local trimmed demo with .dm_meta NS/Bookmark)
+    const dur = Math.max(getDurationMs(), Number(tl && tl.durationMs) || 0);
+    if (!isQueryDemoUrl(src) && dur > 0 && dur <= 45000) {
+      if (tl && tl.heroEvent && Number.isFinite(Number(tl.heroEvent.t))) {
+        const resolved = resolveHeroMetadataFromTimeline(tl, Math.round(Number(tl.heroEvent.t)), true);
+        return applyResolvedHeroTarget(resolved);
+      }
+      const tlFocus = findHighlightEventMsInTimeline(tl, null);
+      if (tlFocus !== null) {
+        const resolved = resolveHeroMetadataFromTimeline(tl, tlFocus, true);
+        return applyResolvedHeroTarget(resolved);
+      }
+    }
+
+    return resetHeroTargetState();
+  }
+
+  function isHeroPassActive() {
+    if (!state.heroAvailable || state.heroFocusMs < 0) return false;
+    if (state.heroMode === 'on') return true;
+    if (state.heroMode === 'off') return false;
+    return Boolean(state.heroLoopPassActive);
+  }
+
+  function syncHeroModeToEngine() {
+    const active = isHeroPassActive();
+    const focusMs = state.heroAvailable && state.heroFocusMs >= 0 ? Math.round(state.heroFocusMs) : -1;
+    const styleCode = state.heroStyle === 'frag' && state.heroVictimClientNum >= 0 ? 1 : 0;
+    const victimNum = styleCode === 1 ? Math.round(state.heroVictimClientNum) : -1;
+    const argTypes = ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'];
+    const res = callWasm(
+      'JK_DemoSetHeroConfig',
+      'number',
+      argTypes,
+      [
+        active ? 1 : 0,
+        focusMs,
+        Math.round(state.heroPreMs),
+        Math.round(state.heroPostMs),
+        Number(state.heroMinScale),
+        Number(state.heroOrbitDeg),
+        styleCode,
+        victimNum,
+      ]
+    );
+    if (res === null && state.engineStarted) {
+      setTimeout(() => {
+        const sCode = state.heroStyle === 'frag' && state.heroVictimClientNum >= 0 ? 1 : 0;
+        const vNum = sCode === 1 ? Math.round(state.heroVictimClientNum) : -1;
+        callWasm(
+          'JK_DemoSetHeroConfig',
+          'number',
+          argTypes,
+          [
+            isHeroPassActive() ? 1 : 0,
+            state.heroAvailable && state.heroFocusMs >= 0 ? Math.round(state.heroFocusMs) : -1,
+            Math.round(state.heroPreMs),
+            Math.round(state.heroPostMs),
+            Number(state.heroMinScale),
+            Number(state.heroOrbitDeg),
+            sCode,
+            vNum,
+          ]
+        );
+      }, 0);
+    }
+    return active;
+  }
+
+  function getHeroState() {
+    const cActive = callWasm('JK_DemoGetHeroActive', 'number', [], []);
+    const cScale = callWasm('JK_DemoGetHeroTimeScale', 'number', [], []);
+    return {
+      mode: state.heroMode,
+      available: Boolean(state.heroAvailable),
+      focusMs: state.heroAvailable ? state.heroFocusMs : -1,
+      style: state.heroStyle,
+      victimClientNum: state.heroStyle === 'frag' ? state.heroVictimClientNum : -1,
+      eventKind: state.heroEventKind,
+      weapon: state.heroWeapon,
+      passActive: Boolean(isHeroPassActive()),
+      activeNow: Boolean(cActive === 1),
+      timeScale:
+        typeof cScale === 'number' && Number.isFinite(cScale) && cScale > 0
+          ? Math.round(cScale * 1000) / 1000
+          : 1.0,
+      preMs: state.heroPreMs,
+      postMs: state.heroPostMs,
+      minScale: state.heroMinScale,
+      orbitDeg: state.heroOrbitDeg,
+    };
+  }
+
+  function dispatchHeroModeEvent() {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('jkdemo:heromode', {
+          detail: getHeroState(),
+        })
+      );
+    } catch (_) {}
+  }
+
+  function setHeroMode(mode) {
+    const next = normalizeHeroMode(mode);
+    state.heroMode = next;
+    if (next === 'auto') {
+      state.heroLoopPassActive = true;
+    }
+    syncHeroModeToEngine();
+    persistPrefField('heroMode', state.heroMode);
+    savePlayerPrefs();
+    updateUIControls();
+    dispatchHeroModeEvent();
+    return state.heroMode;
+  }
+
+  function getHeroMode() {
+    return state.heroMode;
+  }
+
+  function cycleHeroMode() {
+    const order = ['auto', 'on', 'off'];
+    const idx = order.indexOf(state.heroMode);
+    const next = order[(idx + 1) % order.length];
+    return setHeroMode(next);
+  }
+
+  function setHeroFocusMs(focusMs, victimClientNum) {
+    if (victimClientNum !== undefined) {
+      if (
+        victimClientNum !== null &&
+        Number.isFinite(Number(victimClientNum)) &&
+        Number(victimClientNum) >= 0 &&
+        Number(victimClientNum) < 64
+      ) {
+        state.heroExplicitVictim = Math.round(Number(victimClientNum));
+      } else {
+        state.heroExplicitVictim = null;
+      }
+    }
+    if (focusMs == null || !Number.isFinite(Number(focusMs)) || Number(focusMs) < 0) {
+      state.heroExplicitFocusMs = null;
+      resolveHeroTargetForCurrentDemo(undefined, state.timeline);
+    } else {
+      state.heroExplicitFocusMs = Math.round(Number(focusMs));
+      resolveHeroTargetForCurrentDemo(undefined, state.timeline);
+    }
+    syncHeroModeToEngine();
+    updateUIControls();
+    dispatchHeroModeEvent();
+    return state.heroFocusMs;
   }
 
   function ensureGammaSvgFilter(containerEl) {
@@ -5828,6 +6353,19 @@
     if (cfg.hasExplicitThirdPerson && typeof cfg.thirdPerson === 'boolean') {
       setThirdPerson(cfg.thirdPerson);
     }
+    if (cfg.hasExplicitHeroMode && typeof cfg.heroMode === 'string') {
+      setHeroMode(cfg.heroMode);
+    }
+    if (typeof cfg.heroExplicitVictim === 'number') {
+      state.heroExplicitVictim = cfg.heroExplicitVictim;
+    }
+    if (typeof cfg.heroExplicitFocusMs === 'number') {
+      setHeroFocusMs(cfg.heroExplicitFocusMs, cfg.heroExplicitVictim);
+    } else if (typeof cfg.heroExplicitVictim === 'number') {
+      resolveHeroTargetForCurrentDemo(undefined, state.timeline);
+      syncHeroModeToEngine();
+      dispatchHeroModeEvent();
+    }
     if (cfg.hasExplicitGamma && typeof cfg.gamma === 'number') {
       setGamma(cfg.gamma);
     }
@@ -6066,6 +6604,7 @@
       durationMs: getDurationMs(),
       currentTimeMs: getCurrentTimeMs(),
       thirdPerson: getThirdPerson(),
+      hero: getHeroState(),
       speed: getSpeed(),
       muted: isMuted(),
       musicEnabled: isMusicEnabled(),
@@ -6236,7 +6775,13 @@
             outcome: String(s.outcome || ''),
           }))
       : [];
-    if (events.length === 0 && carrySpans.length === 0) {
+    const rawHeroEv =
+      rawTl.heroEvent && typeof rawTl.heroEvent === 'object' && Number.isFinite(Number(rawTl.heroEvent.t))
+        ? Object.assign({}, rawTl.heroEvent, {
+            t: Math.max(0, Math.round(Number(rawTl.heroEvent.t))),
+          })
+        : null;
+    if (events.length === 0 && carrySpans.length === 0 && !rawHeroEv) {
       return null;
     }
     return {
@@ -6250,11 +6795,16 @@
       events,
       carrySpans,
       cuts: Array.isArray(rawTl.cuts) ? rawTl.cuts : [],
+      heroEvent: rawHeroEv,
     };
   }
 
   function setTimelineData(rawTl) {
     state.timeline = normalizeTimelinePayload(rawTl);
+    resolveHeroTargetForCurrentDemo(undefined, state.timeline);
+    syncHeroModeToEngine();
+    dispatchHeroModeEvent();
+    updateUIControls();
     if (JKTimelineUI && typeof JKTimelineUI.hideTooltip === 'function') {
       JKTimelineUI.hideTooltip();
     }
@@ -7810,6 +8360,11 @@
     getThirdPerson,
     isThirdPerson: getThirdPerson,
     toggleThirdPerson,
+    setHeroMode,
+    getHeroMode,
+    cycleHeroMode,
+    setHeroFocusMs,
+    getHeroState,
     setGamma,
     getGamma,
     setOverbright,
@@ -7897,6 +8452,48 @@
       );
       btnCamera.style.borderColor = is3p ? '' : '#58a6ff';
       btnCamera.style.color = is3p ? '' : '#58a6ff';
+    }
+    const btnHero = document.getElementById('btn-hero');
+    if (btnHero) {
+      const hs = getHeroState();
+      btnHero.hidden = !hs.available;
+      if (hs.available) {
+        const modeLabel =
+          hs.mode === 'on' ? 'Hero: On' : hs.mode === 'off' ? 'Hero: Off' : 'Hero: Auto';
+        btnHero.textContent = modeLabel;
+        btnHero.setAttribute(
+          'aria-pressed',
+          hs.mode === 'on' ? 'true' : hs.mode === 'off' ? 'false' : 'mixed'
+        );
+        const effectLabel = hs.style === 'frag' ? 'frag swoop' : '360° orbit';
+        const desc =
+          hs.mode === 'on'
+            ? `${modeLabel} — Slow-mo ${effectLabel} every loop`
+            : hs.mode === 'off'
+            ? `${modeLabel} — Click to enable bullet-time ${effectLabel}`
+            : hs.passActive
+            ? `${modeLabel} — Hero ${effectLabel} active this loop, normal next loop`
+            : `${modeLabel} — Normal pass, Hero ${effectLabel} next loop`;
+        btnHero.setAttribute('aria-label', desc);
+        btnHero.title = desc;
+        if (hs.activeNow) {
+          btnHero.style.backgroundColor = '#b7791f';
+          btnHero.style.borderColor = '#f5b741';
+          btnHero.style.color = '#ffffff';
+        } else if (hs.passActive) {
+          btnHero.style.backgroundColor = 'rgba(245, 183, 65, 0.16)';
+          btnHero.style.borderColor = '#f5b741';
+          btnHero.style.color = '#fde68a';
+        } else if (hs.mode === 'auto') {
+          btnHero.style.backgroundColor = '';
+          btnHero.style.borderColor = 'rgba(245, 183, 65, 0.45)';
+          btnHero.style.color = '';
+        } else {
+          btnHero.style.backgroundColor = '';
+          btnHero.style.borderColor = '';
+          btnHero.style.color = '';
+        }
+      }
     }
     const sliderGamma = document.getElementById('slider-gamma');
     if (sliderGamma && document.activeElement !== sliderGamma) {
@@ -8002,6 +8599,12 @@
     if (btnCamera) {
       btnCamera.addEventListener('click', () => {
         toggleThirdPerson();
+      });
+    }
+    const btnHero = document.getElementById('btn-hero');
+    if (btnHero) {
+      btnHero.addEventListener('click', () => {
+        cycleHeroMode();
       });
     }
     const sliderGamma = document.getElementById('slider-gamma');
@@ -8472,6 +9075,8 @@
                 '_JK_DemoGetViewportWidth',
                 '_JK_DemoGetViewportHeight',
                 '_JK_DemoGetMapOverbright',
+                '_JK_DemoGetHeroActive',
+                '_JK_DemoGetHeroTimeScale',
                 '_JK_DemoIsAudioActive',
                 '_JK_DemoGetAudioSamplesMixed',
               ];
@@ -8509,6 +9114,7 @@
               Math.round((nowMs - state.metrics.bootStartMs) * 100) / 100;
             callWasm('JK_DemoSetLoop', 'number', ['number'], [state.loop ? 1 : 0]);
             syncCameraModeToEngine();
+            syncHeroModeToEngine();
             syncLightingToEngine();
             applyCanvasGammaFilter();
             syncMusicToEngine();

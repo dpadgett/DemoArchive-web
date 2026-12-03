@@ -5,7 +5,13 @@
     return;
   }
 
-  const ASSET_VERSION = '20261115a';
+  const ASSET_VERSION = '20261130h';
+  const HERO_DEFAULTS = {
+    preMs: 900,
+    postMs: 1100,
+    minScale: 0.2,
+    orbitDeg: 360.0,
+  };
   const MIN_CLIP_MS = 500;
   const MIN_VIEW_SPAN_MS = 5000;
   const DEFAULT_PRE_MS = 10000;
@@ -68,6 +74,22 @@
     pendingSeekTimer: 0,
   };
 
+  function readSavedMusicStartMode() {
+    try {
+      const v = localStorage.getItem('jk_export_music_start');
+      if (v === 'random' || v === 'match' || v === 'start') return v;
+    } catch (_) {}
+    return 'random';
+  }
+
+  function saveMusicStartMode(val) {
+    try {
+      if (val === 'random' || val === 'match' || val === 'start') {
+        localStorage.setItem('jk_export_music_start', val);
+      }
+    } catch (_) {}
+  }
+
   const dialogOptions = {
     aspect: '16:9',
     resTier: '1080p',
@@ -75,9 +97,12 @@
     quality: 'discord10',
     hud: 'full',
     audio: 'on',
+    musicStart: readSavedMusicStartMode(),
     blur: 0,
     camera: '3rd',
     speed: 1,
+    hero: 'off',
+    heroFocusMs: null,
     lighting: 'current',
     capturedGamma: 1.0,
     capturedOverbright: 0,
@@ -96,6 +121,7 @@
     swReadyPromise: null,
     swStreamPrefix: '',
     nextJobSeq: 1,
+    lastRandomMusicFrac: null,
   };
 
   function getPlayer() {
@@ -905,6 +931,9 @@
         display: flex;
         flex-direction: column;
         gap: 5px;
+      }
+      .jk-exp-section[hidden] {
+        display: none !important;
       }
       .jk-exp-row-2col {
         display: grid;
@@ -2582,6 +2611,200 @@
     }
   }
 
+  function isSnipeExportHeroEvent(weapon, modName) {
+    const m = String(modName || '').toUpperCase();
+    if (m === 'MOD_DISRUPTOR_SNIPER' || m === 'MOD_DISRUPTOR') return true;
+    const w = String(weapon || '').toLowerCase();
+    return w === 'sniper' || w === 'disruptor';
+  }
+
+  function computeExportHeroWindow(style, missileLifetimeMs, weapon, modName) {
+    if (style === 'frag') {
+      if (isSnipeExportHeroEvent(weapon, modName)) {
+        return { preMs: 150, postMs: 240, minScale: 0.012 };
+      }
+      const mMs = Number(missileLifetimeMs) || 0;
+      if (mMs > 0) {
+        return {
+          preMs: Math.max(750, Math.min(1250, Math.round(mMs + 250))),
+          postMs: 1100,
+          minScale: HERO_DEFAULTS.minScale,
+        };
+      }
+      return { preMs: 850, postMs: 1150, minScale: HERO_DEFAULTS.minScale };
+    }
+    return { preMs: HERO_DEFAULTS.preMs, postMs: HERO_DEFAULTS.postMs, minScale: HERO_DEFAULTS.minScale };
+  }
+
+  function resolveExportHeroTarget(startMs, endMs) {
+    const player = getPlayer();
+    if (!player) return null;
+    const s = Math.max(0, Math.round(Number(startMs) || 0));
+    const e = Math.max(s, Math.round(Number(endMs) || s));
+    const hs = typeof player.getHeroState === 'function' ? player.getHeroState() : null;
+    if (hs && hs.available && Number.isFinite(Number(hs.focusMs)) && hs.focusMs >= 0) {
+      const f = Math.round(Number(hs.focusMs));
+      if (f >= s && f <= e) {
+        const vNum =
+          hs.style === 'frag' &&
+          Number.isFinite(Number(hs.victimClientNum)) &&
+          Number(hs.victimClientNum) >= 0
+            ? Math.round(Number(hs.victimClientNum))
+            : -1;
+        return {
+          focusMs: f,
+          style: vNum >= 0 ? 'frag' : 'player',
+          victimClientNum: vNum,
+          eventKind: String(hs.eventKind || (vNum >= 0 ? 'frag' : 'generic')),
+          weapon: String(hs.weapon || ''),
+          preMs: Math.max(50, Math.round(Number(hs.preMs) || HERO_DEFAULTS.preMs)),
+          postMs: Math.max(50, Math.round(Number(hs.postMs) || HERO_DEFAULTS.postMs)),
+          minScale: Math.max(0.005, Math.min(1.0, Number(hs.minScale) || HERO_DEFAULTS.minScale)),
+          orbitDeg: Number.isFinite(Number(hs.orbitDeg))
+            ? Number(hs.orbitDeg)
+            : HERO_DEFAULTS.orbitDeg,
+        };
+      }
+    }
+    const tl = typeof player.getTimeline === 'function' ? player.getTimeline() : null;
+    if (tl && tl.heroEvent && Number.isFinite(Number(tl.heroEvent.t))) {
+      const he = tl.heroEvent;
+      const f = Math.max(0, Math.round(Number(he.t)));
+      if (f >= s && f <= e) {
+        const vNum =
+          he.kind === 'frag' &&
+          he.victimClientNum != null &&
+          Number.isFinite(Number(he.victimClientNum)) &&
+          Number(he.victimClientNum) >= 0
+            ? Math.round(Number(he.victimClientNum))
+            : -1;
+        const style = vNum >= 0 ? 'frag' : 'player';
+        const w = computeExportHeroWindow(style, he.missileLifetimeMs, he.weapon, he.modName);
+        return {
+          focusMs: f,
+          style,
+          victimClientNum: vNum,
+          eventKind: String(he.kind || 'generic'),
+          weapon: String(he.weapon || ''),
+          preMs: w.preMs,
+          postMs: w.postMs,
+          minScale: w.minScale,
+          orbitDeg: HERO_DEFAULTS.orbitDeg,
+        };
+      }
+    }
+    if (tl && Array.isArray(tl.events) && tl.events.length > 0) {
+      const mid = (s + e) * 0.5;
+      let best = null;
+      let bestDist = Infinity;
+      for (const ev of tl.events) {
+        if (!ev || (ev.type !== 'nice_shot' && ev.type !== 'bookmark')) continue;
+        const t = Math.round(Number(ev.t));
+        if (!Number.isFinite(t) || t < s || t > e) continue;
+        const d = Math.abs(t - mid);
+        if (d < bestDist) {
+          bestDist = d;
+          best = t;
+        }
+      }
+      if (best !== null) {
+        let style = 'player';
+        let victimClientNum = -1;
+        let eventKind = 'generic';
+        let weapon = '';
+        let focusMs = best;
+        let bestFrag = null;
+        let bestFragDiff = Infinity;
+        let bestCtf = null;
+        let bestCtfDiff = Infinity;
+        for (const ev of tl.events) {
+          if (!ev || !ev.pov || !Number.isFinite(Number(ev.t))) continue;
+          const t = Math.round(Number(ev.t));
+          const delta = t - best;
+          if (
+            (ev.type === 'fc_kill' || ev.type === 'kill') &&
+            ev.targetId != null &&
+            Number.isFinite(Number(ev.targetId)) &&
+            Number(ev.targetId) >= 0 &&
+            delta >= -1200 &&
+            delta <= 600
+          ) {
+            const ad = Math.abs(delta);
+            if (ad < bestFragDiff) {
+              bestFragDiff = ad;
+              bestFrag = ev;
+            }
+          } else if (
+            (ev.type === 'cap' || ev.type === 'flag_grab' || ev.type === 'flag_return') &&
+            delta >= -1000 &&
+            delta <= 1000
+          ) {
+            const ad = Math.abs(delta);
+            if (ad < bestCtfDiff) {
+              bestCtfDiff = ad;
+              bestCtf = ev;
+            }
+          }
+        }
+        if (bestFrag && (!bestCtf || bestFragDiff <= bestCtfDiff + 250)) {
+          style = 'frag';
+          victimClientNum = Math.round(Number(bestFrag.targetId));
+          eventKind = 'frag';
+          weapon = String(bestFrag.weapon || '');
+          const ft = Math.round(Number(bestFrag.t));
+          if (ft >= s && ft <= e) focusMs = ft;
+        } else if (bestCtf) {
+          eventKind = String(bestCtf.type || 'generic');
+        }
+        const w = computeExportHeroWindow(style, 0, weapon, bestFrag && bestFrag.modName);
+        return {
+          focusMs,
+          style,
+          victimClientNum,
+          eventKind,
+          weapon,
+          preMs: w.preMs,
+          postMs: w.postMs,
+          minScale: w.minScale,
+          orbitDeg: HERO_DEFAULTS.orbitDeg,
+        };
+      }
+    }
+    return null;
+  }
+
+  function computeHeroAdjustedOutputSec(startMs, endMs, baseSpeed, totalDemoDurMs, heroCfg) {
+    const baseDemoMs = Math.max(MIN_CLIP_MS, endMs - startMs);
+    const spd = Math.max(0.1, Number(baseSpeed) || 1.0);
+    if (!heroCfg || !heroCfg.enabled || !Number.isFinite(Number(heroCfg.focusMs)) || heroCfg.focusMs < 0) {
+      return baseDemoMs / 1000.0 / spd;
+    }
+    const preMs = Math.max(50, Number(heroCfg.preMs) || HERO_DEFAULTS.preMs);
+    const postMs = Math.max(50, Number(heroCfg.postMs) || HERO_DEFAULTS.postMs);
+    const minScale = Math.max(0.005, Math.min(1.0, Number(heroCfg.minScale) || HERO_DEFAULTS.minScale));
+    const focusMs = Math.round(Number(heroCfg.focusMs));
+    const winStart = Math.max(0, focusMs - preMs);
+    const rawWinEnd = focusMs + postMs;
+    const winEnd = totalDemoDurMs > 0 ? Math.min(totalDemoDurMs, rawWinEnd) : rawWinEnd;
+    const W = winEnd - winStart;
+    if (W < 200) {
+      return baseDemoMs / 1000.0 / spd;
+    }
+    const ovStart = Math.max(startMs, winStart);
+    const ovEnd = Math.min(endMs, winEnd);
+    if (ovEnd <= ovStart) {
+      return baseDemoMs / 1000.0 / spd;
+    }
+    const sRoot = Math.sqrt(minScale);
+    const phi = (ms) => {
+      const u = Math.max(0, Math.min(1, (ms - winStart) / W));
+      return Math.atan2(sRoot * Math.sin(Math.PI * u), Math.cos(Math.PI * u)) / Math.PI;
+    };
+    const nonOvMs = baseDemoMs - (ovEnd - ovStart);
+    const ovRealMs = (W / sRoot) * (phi(ovEnd) - phi(ovStart));
+    return (nonOvMs + ovRealMs) / 1000.0 / spd;
+  }
+
   function snapshotLivePlayerDefaults() {
     const player = getPlayer();
     if (!player) return;
@@ -2621,6 +2844,12 @@
     if (dialogOptions.audio !== 'off') {
       dialogOptions.audio = musicOn ? 'on' : 'sfx';
     }
+
+    const hs = typeof player.getHeroState === 'function' ? player.getHeroState() : null;
+    const heroTarget = resolveExportHeroTarget(trimState.startMs, trimState.endMs);
+    dialogOptions.heroFocusMs = heroTarget ? heroTarget.focusMs : null;
+    dialogOptions.hero =
+      heroTarget !== null && hs && hs.available && hs.mode !== 'off' ? 'on' : 'off';
   }
 
   function enterTrimMode(hostMode) {
@@ -2655,8 +2884,14 @@
       player.pause();
     }
 
+    const hs = typeof player.getHeroState === 'function' ? player.getHeroState() : null;
     let startMs = Math.max(0, cur - DEFAULT_PRE_MS);
     let endMs = Math.min(dur, cur + DEFAULT_POST_MS);
+    if (hs && hs.available && hs.focusMs >= 0 && dur <= 25000) {
+      // Pre-trimmed highlight clip (e.g. Nice Shot / Bookmark): default to full clip so highlight + Hero mode are included
+      startMs = 0;
+      endMs = dur;
+    }
     const minSpan = Math.min(MIN_CLIP_MS, dur);
     if (endMs - startMs < minSpan) {
       if (endMs + minSpan <= dur) {
@@ -2871,6 +3106,27 @@
             </div>
           </div>
 
+          <div id="jk-exp-music-start-section" class="jk-exp-section">
+            <div class="jk-exp-label-row">
+              <span class="jk-exp-label">Music Start</span>
+              <span id="jk-exp-music-start-sub" class="jk-exp-sub">Fresh spot in soundtrack + smooth fade-in</span>
+            </div>
+            <div class="jk-exp-seg" style="--seg-cols: 3;" role="group" aria-label="Music starting position">
+              <button type="button" class="jk-exp-seg-btn" data-opt-group="musicStart" data-opt-val="random" aria-pressed="true">
+                <span>Random</span>
+                <span class="jk-exp-sub">Fresh spot + fade</span>
+              </button>
+              <button type="button" class="jk-exp-seg-btn" data-opt-group="musicStart" data-opt-val="match" aria-pressed="false">
+                <span>Match Time</span>
+                <span class="jk-exp-sub">Sync to demo clock</span>
+              </button>
+              <button type="button" class="jk-exp-seg-btn" data-opt-group="musicStart" data-opt-val="start" aria-pressed="false">
+                <span>Beginning</span>
+                <span class="jk-exp-sub">0:00 intro</span>
+              </button>
+            </div>
+          </div>
+
           <div class="jk-exp-section">
             <div class="jk-exp-label-row">
               <span class="jk-exp-label">Motion Blur</span>
@@ -2907,6 +3163,23 @@
                 <button type="button" class="jk-exp-seg-btn" data-opt-group="camera" data-opt-val="3rd" aria-pressed="true"><span>3rd Person</span></button>
                 <button type="button" class="jk-exp-seg-btn" data-opt-group="camera" data-opt-val="1st" aria-pressed="false"><span>1st Person</span></button>
               </div>
+            </div>
+          </div>
+
+          <div id="jk-exp-hero-section" class="jk-exp-section" hidden>
+            <div class="jk-exp-label-row">
+              <span class="jk-exp-label">Hero Mode</span>
+              <span id="jk-exp-hero-focus-sub" class="jk-exp-sub">Highlight @ 0:05.0</span>
+            </div>
+            <div class="jk-exp-seg" style="--seg-cols: 2;" role="group" aria-label="Hero bullet-time orbit">
+              <button type="button" class="jk-exp-seg-btn" data-opt-group="hero" data-opt-val="off" aria-pressed="true">
+                <span>Off</span>
+                <span class="jk-exp-sub">Normal playback</span>
+              </button>
+              <button type="button" class="jk-exp-seg-btn" data-opt-group="hero" data-opt-val="on" aria-pressed="false">
+                <span>Hero Spin</span>
+                <span id="jk-exp-hero-on-sub" class="jk-exp-sub">Slow-mo 360° orbit</span>
+              </button>
             </div>
           </div>
 
@@ -2960,6 +3233,9 @@
           dialogOptions[group] = parseFloat(val);
         } else {
           dialogOptions[group] = val;
+          if (group === 'musicStart') {
+            saveMusicStartMode(val);
+          }
         }
         syncDialogUI();
       });
@@ -3056,8 +3332,27 @@
     const dims = resolveSelectedDimensions();
     const fps = Number(dialogOptions.fps) || 60;
     const speed = Math.max(0.1, Number(dialogOptions.speed) || 1.0);
-    const clipDemoMs = Math.max(MIN_CLIP_MS, trimState.endMs - trimState.startMs);
-    const outSec = clipDemoMs / 1000.0 / speed;
+    const heroTarget = resolveExportHeroTarget(trimState.startMs, trimState.endMs);
+    const heroCfg =
+      heroTarget !== null && dialogOptions.hero === 'on'
+        ? {
+            enabled: true,
+            focusMs: heroTarget.focusMs,
+            style: heroTarget.style,
+            victimClientNum: heroTarget.victimClientNum,
+            preMs: heroTarget.preMs,
+            postMs: heroTarget.postMs,
+            minScale: heroTarget.minScale,
+            orbitDeg: heroTarget.orbitDeg,
+          }
+        : null;
+    const outSec = computeHeroAdjustedOutputSec(
+      trimState.startMs,
+      trimState.endMs,
+      speed,
+      trimState.durationMs,
+      heroCfg
+    );
     const audioOn = dialogOptions.audio !== 'off';
     let audioBitrate = audioOn ? 128000 : 0;
     const q = dialogOptions.quality;
@@ -3106,6 +3401,47 @@
       )}`;
     }
 
+    const musicStartSection = dlg.querySelector('#jk-exp-music-start-section');
+    if (musicStartSection) {
+      musicStartSection.hidden = dialogOptions.audio !== 'on';
+      const msSub = dlg.querySelector('#jk-exp-music-start-sub');
+      if (msSub) {
+        if (dialogOptions.musicStart === 'match') {
+          msSub.textContent = 'Synced to clip match timestamp + fade-in';
+        } else if (dialogOptions.musicStart === 'start') {
+          msSub.textContent = 'Always starts at 0:00 of soundtrack';
+        } else {
+          msSub.textContent = 'Fresh spot in soundtrack + smooth fade-in';
+        }
+      }
+    }
+
+    const heroTarget = resolveExportHeroTarget(trimState.startMs, trimState.endMs);
+    dialogOptions.heroFocusMs = heroTarget ? heroTarget.focusMs : null;
+    const heroSection = dlg.querySelector('#jk-exp-hero-section');
+    if (heroSection) {
+      heroSection.hidden = heroTarget === null;
+      const focusSub = dlg.querySelector('#jk-exp-hero-focus-sub');
+      if (focusSub && heroTarget !== null) {
+        let prefix = 'Highlight';
+        if (heroTarget.style === 'frag') {
+          prefix = heroTarget.weapon ? `Frag swoop (${heroTarget.weapon})` : 'Frag swoop';
+        } else if (heroTarget.eventKind === 'cap') {
+          prefix = 'Flag capture';
+        } else if (heroTarget.eventKind === 'flag_grab') {
+          prefix = 'Flag grab';
+        } else if (heroTarget.eventKind === 'flag_return') {
+          prefix = 'Flag return';
+        }
+        focusSub.textContent = `${prefix} @ ${formatTimePrecise(heroTarget.focusMs)}`;
+      }
+      const onSub = dlg.querySelector('#jk-exp-hero-on-sub');
+      if (onSub && heroTarget !== null) {
+        onSub.textContent =
+          heroTarget.style === 'frag' ? 'Slow-mo frag swoop' : 'Slow-mo 360° orbit';
+      }
+    }
+
     dlg.querySelectorAll('[data-opt-group]').forEach((btn) => {
       const group = btn.getAttribute('data-opt-group');
       const val = btn.getAttribute('data-opt-val');
@@ -3143,6 +3479,45 @@
     }
   }
 
+  function pickExportMusicOffset(mode, desc, player, startMs) {
+    if (mode === 'start') {
+      return { mode: 'start', value: 0 };
+    }
+    if (mode === 'match') {
+      let baseMatchMs = 0;
+      const srcUrl = String((desc && desc.sourceUrl) || '');
+      if (/trimdemo\.php/i.test(srcUrl)) {
+        try {
+          const u = new URL(srcUrl, window.location.origin);
+          const tParam = parseInt(u.searchParams.get('time') || '', 10);
+          const bParam = parseInt(u.searchParams.get('before') || '', 10);
+          if (Number.isFinite(tParam) && tParam >= 0) {
+            baseMatchMs = Number.isFinite(bParam) && bParam >= 0 ? Math.max(0, tParam - bParam) : tParam;
+          }
+        } catch (_) {}
+      } else if (desc && desc.mmeMeta && Number.isFinite(Number(desc.mmeMeta.startTime))) {
+        baseMatchMs = Math.max(0, Number(desc.mmeMeta.startTime));
+      } else if (player && typeof player.getStartTimeMs === 'function') {
+        const stMs = Number(player.getStartTimeMs());
+        if (Number.isFinite(stMs) && stMs > 0) baseMatchMs = stMs;
+      }
+      const totalSec = Math.max(0, (baseMatchMs + Math.max(0, Number(startMs) || 0)) / 1000.0);
+      return { mode: 'time', value: totalSec };
+    }
+    // Default: 'random' — pick a fresh position in [0.08, 0.94), avoiding the previous clip's spot
+    let frac = 0.08 + Math.random() * 0.86;
+    if (typeof exportQueue.lastRandomMusicFrac === 'number') {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const diff = Math.abs(frac - exportQueue.lastRandomMusicFrac);
+        const circDist = Math.min(diff, 1.0 - diff);
+        if (circDist >= 0.2) break;
+        frac = 0.08 + Math.random() * 0.86;
+      }
+    }
+    exportQueue.lastRandomMusicFrac = frac;
+    return { mode: 'random', value: frac };
+  }
+
   function buildJobFromCurrentSelection() {
     const player = getPlayer();
     if (!player) return null;
@@ -3170,6 +3545,27 @@
       dialogOptions.resTier
     );
 
+    const heroTarget = resolveExportHeroTarget(trimState.startMs, trimState.endMs);
+    const heroEnabled = heroTarget !== null && dialogOptions.hero === 'on';
+    const heroConfig = heroEnabled
+      ? {
+          enabled: true,
+          focusMs: heroTarget.focusMs,
+          style: heroTarget.style,
+          victimClientNum: heroTarget.victimClientNum,
+          preMs: heroTarget.preMs,
+          postMs: heroTarget.postMs,
+          minScale: heroTarget.minScale,
+          orbitDeg: heroTarget.orbitDeg,
+          durationMs: trimState.durationMs,
+        }
+      : { enabled: false, focusMs: -1, style: 'player', victimClientNum: -1 };
+
+    const musicEnabled = dialogOptions.audio === 'on';
+    const musicOffset = musicEnabled
+      ? pickExportMusicOffset(dialogOptions.musicStart, desc, player, trimState.startMs)
+      : { mode: 'start', value: 0 };
+
     const jobId = 'jkexp-' + Date.now() + '-' + exportQueue.nextJobSeq++;
 
     return {
@@ -3186,10 +3582,13 @@
         quality: dialogOptions.quality,
         hud: dialogOptions.hud,
         audio: dialogOptions.audio !== 'off',
-        music: dialogOptions.audio === 'on',
+        music: musicEnabled,
+        musicOffsetMode: musicOffset.mode,
+        musicOffsetValue: musicOffset.value,
         blurFrames: Number(dialogOptions.blur) || 0,
         thirdPerson: dialogOptions.camera === '3rd',
         speed: Number(dialogOptions.speed) || 1.0,
+        hero: heroConfig,
         gamma: light.gamma,
         overbright: light.overbright,
         startMs: trimState.startMs,
